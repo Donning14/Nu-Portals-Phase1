@@ -3,14 +3,21 @@ import { Hono } from 'hono';
 import { neon } from '@neondatabase/serverless';
 import { verifyToken, createClerkClient } from '@clerk/backend';
 import { authorize, type Resource } from '../shared/access';
-import { onboardingSchema, inviteSchema, canInvite, profilePatchSchema, inquirySchema, quoteRequestCreateSchema, quoteRequestPatchSchema, quoteCreateSchema, projectCreateSchema, projectPatchSchema, projectUpdateSchema, agreementCreateSchema, customerListSchema } from '../shared/validation';
+import { clerkAuthorizedParties } from '../shared/auth';
+import { DEFAULT_ROLE } from '../shared/permissions';
+import { onboardingSchema, inviteSchema, canInvite, profilePatchSchema, inquirySchema, simulationIntakeSchema, quoteRequestCreateSchema, quoteRequestPatchSchema, quoteCreateSchema, projectCreateSchema, projectPatchSchema, projectUpdateSchema, agreementCreateSchema, customerListSchema, employeeListSchema, employeePatchSchema } from '../shared/validation';
+import { INTERNAL_ORG_SLUG, completePendingInvitations, findClerkUserByEmail, handleClerkUserCreated, inviteOrganizations, sendClerkInvitation, upsertUserFromClerk, applyStaffInvitation, syncClerkStaffRole } from './staff-invitations';
+import { SIMULATION_INTAKE_EVENT, askN8nAgent, composeDiscoveryMessage } from './n8n';
 
 type Env = {
   DATABASE_URL: string;
   CLERK_SECRET_KEY: string;
   CLERK_PUBLISHABLE_KEY: string;
+  VITE_CLERK_PUBLISHABLE_KEY: string;
   CLERK_WEBHOOK_SECRET: string;
   APP_ORIGIN: string;
+  N8N_WEBHOOK_URL?: string;
+  N8N_WEBHOOK_SECRET?: string;
 };
 
 type Vars = { clerkId: string };
@@ -74,20 +81,13 @@ api.post('/clerk-webhook', async (c) => {
   }
   if (!payload) return c.json({ error: 'Invalid webhook signature' }, 401);
 
-    if (payload.type === 'user.created') {
-    const userId = payload.data.id;
+  if (payload.type === 'user.created') {
+    const userId = payload.data?.id;
     try {
-      const clerk = createClerkClient({ secretKey: c.env.CLERK_SECRET_KEY });
-      const user = await clerk.users.getUser(userId);
-      if (!user.privateMetadata?.role) {
-        await clerk.users.updateUser(userId, {
-          privateMetadata: { role: 'user' },
-        });
-        console.log(`Assigned default role "user" to user ${userId}`);
-      }
+      const result = await handleClerkUserCreated(sqlFor(c.env), c.env, payload);
+      console.log(`Processed user.created ${userId}; applied ${result.applied} invitation(s)`);
     } catch (err) {
       console.error(`Failed to process user ${userId}:`, err?.message || err);
-      // Still return 200 to acknowledge receipt — Clerk will not retry
     }
   }
 
@@ -100,6 +100,7 @@ function isPublicApi(method: string, path: string) {
   if (normalized.endsWith('/health') || normalized.endsWith('/clerk-webhook')) return true;
   if (method === 'GET' && normalized.endsWith('/services')) return true;
   if (method === 'POST' && normalized.endsWith('/inquiries')) return true;
+  if (method === 'POST' && normalized.endsWith('/simulations')) return true;
   return false;
 }
 
@@ -111,26 +112,47 @@ api.use('*', async (c, next) => {
   const bearer = c.req.header('authorization') || '';
   if (!bearer.startsWith('Bearer ')) return c.json({ error: 'Authentication required' }, 401);
   try {
-    const token = bearer.slice(7);
-    const payload = await verifyToken(token, {
+    const session = await createClerkClient({
       secretKey: c.env.CLERK_SECRET_KEY,
-      authorizedParties: [c.env.APP_ORIGIN],
+      publishableKey: c.env.VITE_CLERK_PUBLISHABLE_KEY,
+    }).authenticateRequest(c.req.raw, {
+      secretKey: c.env.CLERK_SECRET_KEY,
+      publishableKey: c.env.VITE_CLERK_PUBLISHABLE_KEY,
+      authorizedParties: clerkAuthorizedParties(c.env.APP_ORIGIN),
     });
-    c.set('clerkId', payload.sub);
+    if (session.status === 'handshake') {
+      return new Response(null, { status: 307, headers: session.headers });
+    }
+    const userId = session.isSignedIn ? session.toAuth().userId : null;
+    if (!userId) {
+      return c.json({ error: 'Invalid session', detail: session.message || session.reason || 'Authentication failed' }, 401);
+    }
+    c.set('clerkId', userId);
     await next();
-  } catch {
-    return c.json({ error: 'Invalid session' }, 401);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Authentication failed';
+    return c.json({ error: 'Invalid session', detail }, 401);
   }
 });
 
 async function currentUser(env: Env, clerkId: string) {
   const sql = sqlFor(env);
   const existing = await sql`SELECT id, clerk_user_id, email, display_name, first_name, last_name, mobile_phone, preferred_contact_method, is_platform_admin, status FROM users WHERE clerk_user_id=${clerkId}`;
-  if (existing[0]) return existing[0];
-  const identity = await createClerkClient({ secretKey: env.CLERK_SECRET_KEY }).users.getUser(clerkId);
-  const primary = identity.emailAddresses.find(e => e.id === identity.primaryEmailAddressId);
-  if (!primary?.verification?.status || primary.verification.status !== 'verified') throw new Error('Verified email required');
-  return (await sql`INSERT INTO users(clerk_user_id, email, display_name, first_name, last_name) VALUES(${clerkId}, ${primary.emailAddress.toLowerCase()}, ${[identity.firstName, identity.lastName].filter(Boolean).join(' ') || null}, ${identity.firstName || null}, ${identity.lastName || null}) ON CONFLICT(clerk_user_id) DO UPDATE SET email=EXCLUDED.email, updated_at=now() RETURNING id, clerk_user_id, email, display_name, first_name, last_name, mobile_phone, preferred_contact_method, is_platform_admin, status`)[0];
+  const user = existing[0] || await (async () => {
+    const identity = await createClerkClient({ secretKey: env.CLERK_SECRET_KEY }).users.getUser(clerkId);
+    const primary = identity.emailAddresses.find(e => e.id === identity.primaryEmailAddressId);
+    if (!primary?.verification?.status || primary.verification.status !== 'verified') throw new Error('Verified email required');
+    return (await sql`INSERT INTO users(clerk_user_id, email, display_name, first_name, last_name) VALUES(${clerkId}, ${primary.emailAddress.toLowerCase()}, ${[identity.firstName, identity.lastName].filter(Boolean).join(' ') || null}, ${identity.firstName || null}, ${identity.lastName || null}) ON CONFLICT(clerk_user_id) DO UPDATE SET email=EXCLUDED.email, updated_at=now() RETURNING id, clerk_user_id, email, display_name, first_name, last_name, mobile_phone, preferred_contact_method, is_platform_admin, status`)[0];
+  })();
+  try {
+    await completePendingInvitations(sql, env, user);
+    if (user.is_platform_admin) {
+      await syncClerkStaffRole(env, clerkId, 'organization_admin');
+    }
+  } catch (error) {
+    console.error('Failed to complete pending invitations', (error as Error).message);
+  }
+  return user;
 }
 
 type Actor = {
@@ -194,7 +216,28 @@ api.get('/me', async c => {
   const { user } = actor;
   const sql = sqlFor(c.env);
   const memberships = await sql`SELECT m.organization_id AS "organizationId", o.name AS "organizationName", COALESCE(array_agg(r.code) FILTER(WHERE r.code IS NOT NULL), '{}') AS roles FROM organization_members m JOIN organizations o ON o.id=m.organization_id LEFT JOIN user_roles ur ON ur.organization_member_id=m.id LEFT JOIN roles r ON r.id=ur.role_id WHERE m.user_id=${user.id} GROUP BY m.organization_id, o.name`;
-  return c.json({ user: { id: user.id, displayName: user.display_name, email: user.email, firstName: user.first_name, lastName: user.last_name, mobilePhone: user.mobile_phone, preferredContactMethod: user.preferred_contact_method }, memberships });
+  let role = DEFAULT_ROLE;
+  try {
+    const identity = await createClerkClient({ secretKey: c.env.CLERK_SECRET_KEY }).users.getUser(c.get('clerkId'));
+    role = (identity.privateMetadata?.role as string) || DEFAULT_ROLE;
+  } catch {
+    role = DEFAULT_ROLE;
+  }
+  const inviteOrgs = await inviteOrganizations(sql, user);
+  const canSendInvites = Boolean(user.is_platform_admin) || memberships.some((row: { roles?: string[] }) => (row.roles || []).includes('organization_admin'));
+  return c.json({
+    user: { id: user.id, displayName: user.display_name, email: user.email, firstName: user.first_name, lastName: user.last_name, mobilePhone: user.mobile_phone, preferredContactMethod: user.preferred_contact_method },
+    memberships,
+    role,
+    isPlatformAdmin: Boolean(user.is_platform_admin),
+    canInvite: canSendInvites,
+    inviteOrganizations: inviteOrgs.map((row) => ({
+      id: row.id,
+      name: row.name,
+      slug: row.slug,
+      isInternal: Boolean(row.isInternal ?? row.is_internal),
+    })),
+  });
 });
 
 api.patch('/me', async c => {
@@ -248,19 +291,92 @@ api.post('/onboarding/customer', async c => {
   return c.json({ organizationId: orgId }, 201);
 });
 
+api.get('/invitations', async c => {
+  const actor = await requireActor(c);
+  if (isResponse(actor)) return actor;
+  const sql = sqlFor(c.env);
+  const orgs = await inviteOrganizations(sql, actor.user);
+  if (!orgs.length) return c.json({ invitations: [], organizations: [] });
+  const orgIds = orgs.map((row) => String(row.id));
+  const invitations = await sql`
+    SELECT i.id, i.email, i.role, i.status, i.expires_at AS "expiresAt", i.created_at AS "createdAt", o.name AS "organizationName", o.id AS "organizationId"
+    FROM invitations i
+    JOIN organizations o ON o.id = i.organization_id
+    WHERE i.organization_id = ANY(${orgIds}::uuid[])
+    AND i.status = 'pending'
+    AND i.expires_at > now()
+    ORDER BY i.created_at DESC
+    LIMIT 100
+  `;
+  return c.json({ invitations, organizations: orgs });
+});
+
 api.post('/invitations', async c => {
   const parsed = inviteSchema.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) return c.json({ error: 'Invalid invitation request' }, 400);
+  if (!parsed.success) return c.json({ error: 'Invalid invitation request', details: parsed.error.flatten() }, 400);
   const sql = sqlFor(c.env);
   const actor = await requireActor(c);
   if (isResponse(actor)) return actor;
   const u = actor.user;
   const d = parsed.data;
-  const roleRows = await sql`SELECT r.code FROM organization_members m JOIN user_roles ur ON ur.organization_member_id=m.id JOIN roles r ON r.id=ur.role_id WHERE m.organization_id=${d.organizationId} AND m.user_id=${u.id} AND m.status='active'`;
-  if (!canInvite(roleRows.map(x => x.code as string), Boolean(u.is_platform_admin))) return c.json({ error: 'Insufficient permissions' }, 403);
-  const rows = await sql`INSERT INTO invitations(organization_id, email, invited_by, expires_at) VALUES(${d.organizationId}, ${d.email.toLowerCase()}, ${u.id}, now() + interval '7 days') RETURNING id, status`;
-  await sql`INSERT INTO audit_logs(organization_id, actor_user_id, action, resource_type, resource_id) VALUES(${d.organizationId}, ${u.id}, 'invitation.created', 'invitation', ${rows[0].id})`;
-  return c.json({ ...rows[0], delivery: 'not_configured' }, 201);
+  const orgs = await inviteOrganizations(sql, u);
+  let organizationId = d.organizationId;
+  if (!organizationId) {
+    const internal = orgs.find((row) => row.isInternal || row.is_internal || row.slug === INTERNAL_ORG_SLUG) || orgs[0];
+    organizationId = internal ? String(internal.id) : undefined;
+  }
+  if (!organizationId) return c.json({ error: 'No organization is available to invite into. Seed the Nu-Portals organization.' }, 503);
+  const allowed = orgs.some((row) => String(row.id) === organizationId);
+  if (!allowed) return c.json({ error: 'Insufficient permissions' }, 403);
+  const org = await sql`SELECT id, status FROM organizations WHERE id = ${organizationId} LIMIT 1`;
+  if (!org[0] || org[0].status !== 'active') return c.json({ error: 'Organization not found' }, 404);
+  const roleRows = await sql`SELECT r.code FROM organization_members m JOIN user_roles ur ON ur.organization_member_id=m.id JOIN roles r ON r.id=ur.role_id WHERE m.organization_id=${organizationId} AND m.user_id=${u.id} AND m.status='active'`;
+  if (!canInvite(roleRows.map((x) => x.code as string), Boolean(u.is_platform_admin))) return c.json({ error: 'Insufficient permissions' }, 403);
+  const email = d.email.toLowerCase();
+  const existingMember = await sql`
+    SELECT m.id FROM organization_members m
+    JOIN users member_user ON member_user.id = m.user_id
+    JOIN user_roles ur ON ur.organization_member_id = m.id
+    JOIN roles r ON r.id = ur.role_id
+    WHERE m.organization_id = ${organizationId} AND member_user.email = ${email} AND r.code IN ('employee', 'manager', 'organization_admin')
+    LIMIT 1
+  `;
+  if (existingMember[0]) return c.json({ error: 'That email is already staff in this organization' }, 409);
+  const rows = await sql`
+    INSERT INTO invitations(organization_id, email, invited_by, role, expires_at)
+    VALUES(${organizationId}, ${email}, ${u.id}, ${d.role}, now() + interval '7 days')
+    RETURNING id, status, role, email, organization_id, clerk_invitation_id
+  `;
+  await sql`INSERT INTO audit_logs(organization_id, actor_user_id, action, resource_type, resource_id) VALUES(${organizationId}, ${u.id}, 'invitation.created', 'invitation', ${rows[0].id})`;
+
+  const existingUser = (await sql`SELECT id, clerk_user_id, email, display_name, is_platform_admin, status FROM users WHERE email = ${email} LIMIT 1`)[0];
+  if (existingUser) {
+    await applyStaffInvitation(sql, { ...rows[0], organization_id: organizationId, role: d.role }, existingUser);
+    if (existingUser.clerk_user_id) {
+      try { await syncClerkStaffRole(c.env, String(existingUser.clerk_user_id), d.role); } catch (error) {
+        console.error('Failed to sync Clerk staff role', (error as Error).message);
+      }
+    }
+    return c.json({ id: rows[0].id, status: 'accepted', role: d.role, email, organizationId, delivery: 'applied' }, 201);
+  }
+
+  try {
+    const clerkUser = await findClerkUserByEmail(c.env, email);
+    if (clerkUser) {
+      const dbUser = await upsertUserFromClerk(sql, clerkUser);
+      if (dbUser) {
+        await applyStaffInvitation(sql, { ...rows[0], organization_id: organizationId, role: d.role }, dbUser);
+        await syncClerkStaffRole(c.env, clerkUser.id, d.role);
+        return c.json({ id: rows[0].id, status: 'accepted', role: d.role, email, organizationId, delivery: 'applied' }, 201);
+      }
+    }
+    const invitation = await sendClerkInvitation(c.env, email, organizationId, d.role);
+    await sql`UPDATE invitations SET clerk_invitation_id = ${invitation.id} WHERE id = ${rows[0].id}`;
+    return c.json({ id: rows[0].id, status: 'pending', role: d.role, email, organizationId, delivery: 'clerk' }, 201);
+  } catch (error) {
+    console.error('Clerk invitation failed', (error as Error).message);
+    return c.json({ id: rows[0].id, status: 'pending', role: d.role, email, organizationId, delivery: 'database_only', error: 'Saved the invitation, but Clerk could not send the email.' }, 201);
+  }
 });
 
 function clientIp(c: { req: { header: (name: string) => string | undefined } }) {
@@ -292,6 +408,70 @@ api.post('/inquiries', async c => {
   }
   const rows = await sql`INSERT INTO inquiries(user_id, topic, service_name, message, contact_preference, contact_name, contact_email, source_ip) VALUES(${userId}, ${d.topic}, ${d.service || null}, ${d.message}, ${d.contactPreference}, ${d.contactName}, ${d.contactEmail.toLowerCase()}, ${ip}) RETURNING id, created_at`;
   return c.json({ id: rows[0].id, createdAt: rows[0].created_at }, 201);
+});
+
+api.post('/simulations', async c => {
+  const parsed = simulationIntakeSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'Invalid discovery intake', details: parsed.error.flatten() }, 400);
+  const d = parsed.data;
+  const sql = sqlFor(c.env);
+  const ip = clientIp(c);
+  let clerkUserId: string | null = null;
+  let userId: string | null = null;
+  const bearer = c.req.header('authorization') || '';
+  if (bearer.startsWith('Bearer ')) {
+    try {
+      const payload = await verifyToken(bearer.slice(7), { secretKey: c.env.CLERK_SECRET_KEY, authorizedParties: clerkAuthorizedParties(c.env.APP_ORIGIN) });
+      clerkUserId = payload.sub;
+      userId = (await currentUser(c.env, payload.sub)).id as string;
+    } catch {
+      clerkUserId = null;
+      userId = null;
+    }
+  }
+
+  let sessionId = d.sessionId;
+  let message = (d.details || '').trim();
+  if (sessionId) {
+    const existing = await sql`SELECT id FROM simulation_sessions WHERE id = ${sessionId} LIMIT 1`;
+    if (!existing[0]) return c.json({ error: 'Discovery session not found' }, 404);
+    await sql`UPDATE simulation_sessions SET updated_at = now() WHERE id = ${sessionId}`;
+    await sql`UPDATE simulation_findings SET details = trim(both from concat_ws(E'\n\n', details, ${message})), updated_at = now() WHERE session_id = ${sessionId}`;
+  } else {
+    const recent = await sql`SELECT count(*)::int AS n FROM simulation_sessions WHERE created_at > now() - interval '1 hour' AND (${ip}::text IS NOT NULL AND source_ip = ${ip})`;
+    if (Number(recent[0]?.n || 0) >= 5) return c.json({ error: 'Too many discovery intakes. Try again later.' }, 429);
+    const payload = {
+      event: SIMULATION_INTAKE_EVENT,
+      businessType: d.businessType,
+      goals: d.goals,
+      details: d.details || '',
+    };
+    const created = await sql`
+      WITH session AS (
+        INSERT INTO simulation_sessions (clerk_user_id, user_id, status, source_ip)
+        VALUES (${clerkUserId}, ${userId}, 'intake_completed', ${ip})
+        RETURNING id, created_at
+      ), findings AS (
+        INSERT INTO simulation_findings (session_id, business_type, goals, details, payload)
+        SELECT session.id, ${d.businessType}, ${d.goals}::text[], ${d.details || ''}, ${JSON.stringify(payload)}::jsonb
+        FROM session
+        RETURNING session_id
+      )
+      SELECT session.id FROM session JOIN findings ON true
+    `;
+    if (!created[0]) return c.json({ error: 'Could not save discovery intake' }, 500);
+    sessionId = String(created[0].id);
+    message = composeDiscoveryMessage({ businessType: d.businessType, goals: d.goals, details: d.details });
+  }
+
+  try {
+    const answer = await askN8nAgent(c.env, { message, sessionId: String(sessionId) });
+    return c.json({ sessionId, status: 'intake_completed', event: SIMULATION_INTAKE_EVENT, answer }, 201);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Discovery agent timed out';
+    console.error('n8n webhook failed', detail);
+    return c.json({ sessionId, status: 'intake_completed', error: 'The discovery agent did not reply in time. Try again.', detail }, 504);
+  }
 });
 
 api.post('/quote-requests', async c => {
@@ -601,4 +781,154 @@ api.get('/customers/:id', async c => {
     return c.json({ error: 'Forbidden' }, 403);
   }
   return c.json({ customer: record });
+});
+
+function primaryStaffRole(roles: string[]) {
+  for (const code of ['organization_admin', 'manager', 'employee'] as const) {
+    if (roles.includes(code)) return code;
+  }
+  return roles[0] || 'employee';
+}
+
+function splitDisplayName(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  return { firstName: parts[0] || null, lastName: parts.slice(1).join(' ') || null };
+}
+
+api.get('/employees', async c => {
+  const parsed = employeeListSchema.safeParse({ field: c.req.query('field') || undefined, q: c.req.query('q') || undefined });
+  if (!parsed.success) return c.json({ error: 'Invalid employee query', details: parsed.error.flatten() }, 400);
+  const actor = await requireActor(c);
+  if (isResponse(actor)) return actor;
+  const admin = actor.subject.isPlatformAdmin || actor.subject.isInternalAdmin;
+  const permittedIds = actor.subject.permittedOrganizationIds.length ? actor.subject.permittedOrganizationIds : ['00000000-0000-0000-0000-000000000000'];
+  const field = parsed.data.q ? (parsed.data.field || 'name') : null;
+  const pattern = parsed.data.q ? `%${parsed.data.q}%` : null;
+  const rows = await sqlFor(c.env)`SELECT m.id, MAX(e.id::text)::uuid AS employee_id, m.organization_id, o.name AS organization_name, o.status AS organization_status, o.is_internal,
+      u.id AS user_id, u.email, u.display_name, u.first_name, u.last_name,
+      COALESCE(MAX(e.status), m.status) AS status,
+      COALESCE(array_agg(DISTINCT r.code) FILTER (WHERE r.code IS NOT NULL), '{}') AS roles
+    FROM organization_members m
+    JOIN organizations o ON o.id = m.organization_id
+    JOIN users u ON u.id = m.user_id
+    LEFT JOIN employees e ON e.organization_id = m.organization_id AND e.user_id = m.user_id
+    LEFT JOIN user_roles ur ON ur.organization_member_id = m.id
+    LEFT JOIN roles r ON r.id = ur.role_id
+    WHERE o.status = 'active'
+    AND (
+      ${admin}::boolean
+      OR m.organization_id = ANY(${permittedIds}::uuid[])
+      OR (${actor.subject.isInternalEmployee}::boolean AND o.is_internal = true)
+    )
+    AND (
+      e.id IS NOT NULL
+      OR EXISTS (
+        SELECT 1 FROM user_roles ur2 JOIN roles r2 ON r2.id = ur2.role_id
+        WHERE ur2.organization_member_id = m.id AND r2.code IN ('employee', 'manager', 'organization_admin')
+      )
+    )
+    AND (
+      ${pattern}::text IS NULL
+      OR (${field} = 'name' AND COALESCE(NULLIF(u.display_name, ''), NULLIF(trim(both from concat_ws(' ', u.first_name, u.last_name)), ''), u.email) ILIKE ${pattern})
+      OR (${field} = 'email' AND u.email ILIKE ${pattern})
+      OR (${field} = 'role' AND EXISTS (
+        SELECT 1 FROM user_roles ur3 JOIN roles r3 ON r3.id = ur3.role_id
+        WHERE ur3.organization_member_id = m.id AND (r3.code ILIKE ${pattern} OR r3.name ILIKE ${pattern})
+      ))
+    )
+    GROUP BY m.id, m.organization_id, o.name, o.status, o.is_internal, u.id, u.email, u.display_name, u.first_name, u.last_name, m.status
+    ORDER BY COALESCE(NULLIF(u.display_name, ''), u.email)
+    LIMIT 100`;
+  const employees = rows.filter((row) => authorize('view_employees', actor.subject, resourceFor(actor.subject, row)).ok).map((row) => {
+    const roles = Array.isArray(row.roles) ? row.roles : typeof row.roles === 'string' ? row.roles.replace(/[{}]/g, '').split(',').filter(Boolean) : [];
+    const name = (row.display_name || [row.first_name, row.last_name].filter(Boolean).join(' ') || row.email) as string;
+    return {
+      id: row.id,
+      employeeId: row.employee_id,
+      organizationId: row.organization_id,
+      organizationName: row.organization_name,
+      userId: row.user_id,
+      name,
+      email: row.email,
+      role: primaryStaffRole(roles),
+      status: row.status,
+      canEdit: authorize('manage_employees', actor.subject, resourceFor(actor.subject, row)).ok,
+    };
+  });
+  return c.json({ employees });
+});
+
+api.patch('/employees/:id', async c => {
+  if (!z.string().uuid().safeParse(c.req.param('id')).success) return c.json({ error: 'Invalid employee' }, 400);
+  const parsed = employeePatchSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'Invalid employee update', details: parsed.error.flatten() }, 400);
+  const actor = await requireActor(c);
+  if (isResponse(actor)) return actor;
+  const existing = await sqlFor(c.env)`SELECT m.id, m.organization_id, m.user_id, o.status AS organization_status, o.is_internal
+    FROM organization_members m JOIN organizations o ON o.id = m.organization_id WHERE m.id = ${c.req.param('id')} LIMIT 1`;
+  if (!existing[0]) return c.json({ error: 'Not found' }, 404);
+  const record = existing[0];
+  if (!authorize('manage_employees', actor.subject, resourceFor(actor.subject, { id: record.organization_id, status: record.organization_status, is_internal: record.is_internal })).ok) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+  const d = parsed.data;
+  const names = d.name ? splitDisplayName(d.name) : { firstName: null, lastName: null };
+  const email = d.email ? d.email.toLowerCase() : null;
+  const rows = await sqlFor(c.env)`WITH member AS (
+      SELECT m.id, m.organization_id, m.user_id FROM organization_members m WHERE m.id = ${c.req.param('id')}
+    ), updated_user AS (
+      UPDATE users u SET
+        email = CASE WHEN ${d.email !== undefined} THEN ${email} ELSE u.email END,
+        display_name = CASE WHEN ${d.name !== undefined} THEN ${d.name ?? null} ELSE u.display_name END,
+        first_name = CASE WHEN ${d.name !== undefined} THEN ${names.firstName} ELSE u.first_name END,
+        last_name = CASE WHEN ${d.name !== undefined} THEN ${names.lastName} ELSE u.last_name END,
+        updated_at = now()
+      FROM member WHERE u.id = member.user_id
+      RETURNING u.id, u.email, u.display_name, u.first_name, u.last_name
+    ), updated_member AS (
+      UPDATE organization_members m SET
+        status = CASE WHEN ${d.status !== undefined} THEN ${d.status ?? null} ELSE m.status END
+      FROM member WHERE m.id = member.id
+      RETURNING m.id, m.organization_id, m.user_id, m.status
+    ), updated_emp AS (
+      UPDATE employees e SET
+        status = CASE WHEN ${d.status !== undefined} THEN ${d.status ?? null} ELSE e.status END,
+        updated_at = now()
+      FROM updated_member um
+      WHERE e.organization_id = um.organization_id AND e.user_id = um.user_id
+      RETURNING e.id
+    ), inserted_emp AS (
+      INSERT INTO employees(organization_id, user_id, status)
+      SELECT um.organization_id, um.user_id, um.status FROM updated_member um
+      WHERE NOT EXISTS (SELECT 1 FROM updated_emp)
+      RETURNING id
+    ), cleared_roles AS (
+      DELETE FROM user_roles ur USING member
+      WHERE ${d.role !== undefined} AND ur.organization_member_id = member.id
+      RETURNING ur.id
+    ), assigned_role AS (
+      INSERT INTO user_roles(organization_member_id, role_id)
+      SELECT member.id, r.id FROM member CROSS JOIN roles r
+      WHERE ${d.role !== undefined} AND r.code = ${d.role ?? 'employee'}
+      RETURNING id
+    )
+    SELECT updated_member.id, updated_member.status, updated_user.email, updated_user.display_name, updated_user.first_name, updated_user.last_name,
+      (SELECT r.code FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.organization_member_id = updated_member.id ORDER BY CASE r.code WHEN 'organization_admin' THEN 1 WHEN 'manager' THEN 2 ELSE 3 END LIMIT 1) AS role
+    FROM updated_member JOIN updated_user ON true
+    CROSS JOIN LATERAL (SELECT count(*) FROM inserted_emp) inserted
+    CROSS JOIN LATERAL (SELECT count(*) FROM cleared_roles) cleared
+    CROSS JOIN LATERAL (SELECT count(*) FROM assigned_role) assigned`;
+  const saved = rows[0];
+  if (!saved) return c.json({ error: 'Not found' }, 404);
+  await sqlFor(c.env)`INSERT INTO audit_logs(organization_id, actor_user_id, action, resource_type, resource_id) VALUES(${record.organization_id}, ${actor.user.id}, 'employee.updated', 'organization_member', ${saved.id})`;
+  const name = (saved.display_name || [saved.first_name, saved.last_name].filter(Boolean).join(' ') || saved.email) as string;
+  return c.json({
+    employee: {
+      id: saved.id,
+      name,
+      email: saved.email,
+      role: saved.role || d.role || 'employee',
+      status: saved.status,
+    },
+  });
 });

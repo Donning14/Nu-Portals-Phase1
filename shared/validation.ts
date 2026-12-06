@@ -1,6 +1,9 @@
 import {z} from 'zod';
+export const staffRoles = ['employee', 'manager', 'organization_admin'] as const;
+export const staffStatuses = ['active', 'inactive'] as const;
+
 export const onboardingSchema=z.object({organizationName:z.string().trim().min(2).max(150),contactName:z.string().trim().min(2).max(150),phone:z.string().max(35).optional().default(''),addressLine1:z.string().trim().min(3).max(200),city:z.string().trim().min(2).max(100),region:z.string().trim().min(2).max(100),postalCode:z.string().trim().min(2).max(30),country:z.string().trim().min(2).max(100),industry:z.string().trim().min(2).max(100),website:z.union([z.literal(''),z.string().url().max(200)]).optional().default('')});
-export const inviteSchema=z.object({organizationId:z.string().uuid(),email:z.string().email().max(254)});
+export const inviteSchema=z.object({organizationId:z.string().uuid().optional(),email:z.string().email().max(254),role:z.enum(staffRoles)});
 export function canInvite(roles:string[],isPlatformAdmin=false){return isPlatformAdmin||roles.includes('organization_admin')}
 
 const uuid = z.string().uuid();
@@ -13,6 +16,21 @@ export const profilePatchSchema = z.object({
   mobilePhone: z.string().trim().max(35).optional(),
   preferredContactMethod: contactMethod.optional(),
 }).strict().refine((value) => Object.values(value).some((item) => item !== undefined), { message: 'No profile changes' });
+
+export const simulationIntakeSchema = z.object({
+  sessionId: z.string().uuid().optional(),
+  businessType: z.string().trim().min(2).max(80).optional(),
+  goals: z.array(z.string().trim().min(2).max(120)).max(8).optional(),
+  details: z.string().trim().max(2000).optional().default(''),
+  websiteConfirm: z.string().max(0).optional().default(''),
+}).superRefine((value, ctx) => {
+  if (value.sessionId) {
+    if (!value.details?.trim()) ctx.addIssue({ code: 'custom', message: 'Ask a follow-up question', path: ['details'] });
+    return;
+  }
+  if (!value.businessType) ctx.addIssue({ code: 'custom', message: 'Business type is required', path: ['businessType'] });
+  if (!value.goals?.length) ctx.addIssue({ code: 'custom', message: 'Select at least one goal', path: ['goals'] });
+});
 
 export const inquirySchema = z.object({
   topic: z.string().trim().min(2).max(80),
@@ -98,3 +116,15 @@ export const customerListSchema = z.object({
   organizationId: uuid.optional(),
   lifecycleStatus: z.enum(['prospect', 'qualified', 'active', 'inactive', 'former']).optional(),
 });
+
+export const employeeListSchema = z.object({
+  field: z.enum(['name', 'email', 'role']).optional(),
+  q: z.string().trim().max(150).optional(),
+});
+
+export const employeePatchSchema = z.object({
+  name: z.string().trim().min(2).max(150).optional(),
+  email: z.string().trim().email().max(254).optional(),
+  role: z.enum(staffRoles).optional(),
+  status: z.enum(staffStatuses).optional(),
+}).strict().refine((value) => Object.values(value).some((item) => item !== undefined), { message: 'No editable changes' });

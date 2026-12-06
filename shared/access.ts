@@ -11,7 +11,9 @@ export type AccessAction =
   | 'upload_agreement'
   | 'verify_agreement'
   | 'convert_customer'
-  | 'view_customer';
+  | 'view_customer'
+  | 'view_employees'
+  | 'manage_employees';
 
 export type Subject = {
   isPlatformAdmin: boolean;
@@ -74,6 +76,12 @@ export function authorize(action: AccessAction, subject: Subject, resource: Reso
   }
   if (action === 'verify_agreement' || action === 'convert_customer' || action === 'view_customer') {
     return { ok: admin || (action === 'view_customer' && resource.managerAuthorized), fields: [] };
+  }
+  if (action === 'view_employees') {
+    return { ok: subject.isPlatformAdmin || subject.isInternalAdmin || subject.isInternalManager || resource.permittedOnOrg || (subject.isInternalEmployee && resource.organizationIsInternal), fields: [] };
+  }
+  if (action === 'manage_employees') {
+    return { ok: subject.isPlatformAdmin || subject.isInternalAdmin || resource.permittedOnOrg, fields: ['name', 'email', 'role', 'status'] };
   }
   return { ok: false, fields: [] };
 }

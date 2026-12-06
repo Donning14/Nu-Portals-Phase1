@@ -7,15 +7,16 @@ const PORTAL_PAGES = ["app/quotes", "app/requests", "app/projects", "app/agreeme
 
 export const ROLE_PERMISSIONS: Record<string, string[]> = {
   executive: ["*"],
-  employee:  ["home", "about", "contact", "preferences", "services", ...PORTAL_PAGES],
-  customer:  ["home", "about", "contact", "preferences", "services", ...PORTAL_PAGES],
-  user:      ["home", "about", "contact", "preferences", "services", ...PORTAL_PAGES],
+  employee:  ["home", "about", "contact", "preferences", "services", "ai-simulation", "app/employees", ...PORTAL_PAGES],
+  manager:   ["home", "about", "contact", "preferences", "services", "ai-simulation", "app/employees", ...PORTAL_PAGES],
+  customer:  ["home", "about", "contact", "preferences", "services", "ai-simulation", ...PORTAL_PAGES],
+  user:      ["home", "about", "contact", "preferences", "services", "ai-simulation", ...PORTAL_PAGES],
 };
 
 export const DEFAULT_ROLE = "user";
 
 // Pages that don't require authentication
-export const PUBLIC_PAGES = ["", "login", "signup", "sign-in", "sign-up"];
+export const PUBLIC_PAGES = ["", "login", "signup", "sign-in", "sign-up", "ai-simulation"];
 
 // Check if a role can access a page path
 export function canAccess(role: string, pagePath: string): boolean {

@@ -1,8 +1,8 @@
 import {describe,it,expect} from 'vitest';import {canInvite,onboardingSchema} from '../shared/validation';import {canAccess} from '../shared/permissions';import {authorize,type Resource,type Subject} from '../shared/access';
 describe('organization-scoped invitation permission',()=>{it('denies customer and employee',()=>{expect(canInvite(['customer'])).toBe(false);expect(canInvite(['employee'])).toBe(false)});it('allows organization administrator',()=>expect(canInvite(['organization_admin'])).toBe(true));it('allows platform administrator',()=>expect(canInvite([],true)).toBe(true))});
 describe('onboarding validation',()=>{it('rejects missing business details',()=>expect(onboardingSchema.safeParse({organizationName:'Test'}).success).toBe(false))});
-describe('portal page authorization',()=>{it('lets a signed-in customer open engagement pages',()=>{expect(canAccess('customer','/app/quotes/new')).toBe(true);expect(canAccess('user','/app/requests/req-1')).toBe(true);expect(canAccess('employee','/app/projects/prj-1')).toBe(true);expect(canAccess('customer','/app/agreements/agr-1')).toBe(true)});it('keeps internal administration away from customer roles',()=>{expect(canAccess('customer','/app/admin/requests')).toBe(false);expect(canAccess('user','/app/admin/customers')).toBe(false);expect(canAccess('employee','/app/admin/requests')).toBe(false);expect(canAccess('executive','/app/admin/customers')).toBe(true)})});
-describe('engagement API validation',()=>{it('rejects an inquiry honeypot and an empty profile patch',async()=>{const {inquirySchema,profilePatchSchema,quoteRequestPatchSchema}=await import('../shared/validation');expect(inquirySchema.safeParse({topic:'Services',message:'I want to learn about automation for my business.',contactPreference:'email',contactName:'Ada',contactEmail:'ada@example.com',websiteConfirm:'http://spam.example'}).success).toBe(false);expect(profilePatchSchema.safeParse({}).success).toBe(false);expect(quoteRequestPatchSchema.safeParse({status:'accepted',title:'changed'}).success).toBe(false)})});
+describe('portal page authorization',()=>{it('lets a signed-in customer open engagement pages',()=>{expect(canAccess('customer','/app/quotes/new')).toBe(true);expect(canAccess('user','/app/requests/req-1')).toBe(true);expect(canAccess('employee','/app/projects/prj-1')).toBe(true);expect(canAccess('customer','/app/agreements/agr-1')).toBe(true);expect(canAccess('employee','/app/employees')).toBe(true);expect(canAccess('customer','/app/employees')).toBe(false)});it('keeps internal administration away from customer roles',()=>{expect(canAccess('customer','/app/admin/requests')).toBe(false);expect(canAccess('user','/app/admin/customers')).toBe(false);expect(canAccess('employee','/app/admin/requests')).toBe(false);expect(canAccess('executive','/app/admin/customers')).toBe(true);expect(canAccess('executive','/app/admin')).toBe(true);expect(canAccess('customer','/app/admin')).toBe(false);expect(canAccess('employee','/app/admin')).toBe(false)});it('lets anyone open the public AI Simulation page',()=>{expect(canAccess('user','/ai-simulation')).toBe(true);expect(canAccess('customer','/ai-simulation')).toBe(true)})});
+describe('engagement API validation',()=>{it('rejects an inquiry honeypot and an empty profile patch',async()=>{const {inquirySchema,profilePatchSchema,quoteRequestPatchSchema,simulationIntakeSchema}=await import('../shared/validation');expect(inquirySchema.safeParse({topic:'Services',message:'I want to learn about automation for my business.',contactPreference:'email',contactName:'Ada',contactEmail:'ada@example.com',websiteConfirm:'http://spam.example'}).success).toBe(false);expect(profilePatchSchema.safeParse({}).success).toBe(false);expect(quoteRequestPatchSchema.safeParse({status:'accepted',title:'changed'}).success).toBe(false);expect(simulationIntakeSchema.safeParse({businessType:'Technology',goals:['Deploy AI agents'],details:'We still use spreadsheets for intake.'}).success).toBe(true);expect(simulationIntakeSchema.safeParse({businessType:'Technology',goals:[]}).success).toBe(false);expect(simulationIntakeSchema.safeParse({businessType:'Technology',goals:['Deploy AI agents'],websiteConfirm:'http://spam.example'}).success).toBe(false);expect(simulationIntakeSchema.safeParse({sessionId:'11111111-1111-1111-1111-111111111111',details:'What systems would you automate first?'}).success).toBe(true);expect(simulationIntakeSchema.safeParse({sessionId:'11111111-1111-1111-1111-111111111111',details:''}).success).toBe(false)})});
 const customer: Subject = { isPlatformAdmin: false, isInternalAdmin: false, isInternalManager: false, isInternalEmployee: false };
 const employee: Subject = { ...customer, isInternalEmployee: true };
 const manager: Subject = { ...customer, isInternalManager: true };
@@ -56,5 +56,33 @@ describe('protected operation matrix', () => {
     expect(authorize('verify_agreement', admin, portfolio).ok).toBe(true);
     expect(authorize('convert_customer', admin, portfolio).ok).toBe(true);
     expect(authorize('view_request', admin, org({ organizationIsInternal: true })).ok).toBe(false);
+  });
+  it('lets permitted staff view and update the employee directory', () => {
+    const permitted = org({ permittedOnOrg: true });
+    expect(authorize('view_employees', employee, org({ organizationIsInternal: true })).ok).toBe(true);
+    expect(authorize('view_employees', employee, org()).ok).toBe(false);
+    expect(authorize('manage_employees', employee, permitted).ok).toBe(true);
+    expect(authorize('manage_employees', customer, org()).ok).toBe(false);
+    expect(authorize('view_employees', admin, org()).ok).toBe(true);
+  });
+});
+describe('employee directory validation', () => {
+  it('accepts searchable fields and editable employee patches', async () => {
+    const { employeeListSchema, employeePatchSchema } = await import('../shared/validation');
+    expect(employeeListSchema.safeParse({ field: 'email', q: 'ada@' }).success).toBe(true);
+    expect(employeeListSchema.safeParse({ field: 'phone' }).success).toBe(false);
+    expect(employeePatchSchema.safeParse({ role: 'manager', status: 'inactive' }).success).toBe(true);
+    expect(employeePatchSchema.safeParse({ role: 'customer' }).success).toBe(false);
+    expect(employeePatchSchema.safeParse({}).success).toBe(false);
+  });
+});
+describe('staff invitation validation', () => {
+  it('requires a staff role and accepts an optional organization', async () => {
+    const { inviteSchema } = await import('../shared/validation');
+    expect(inviteSchema.safeParse({ email: 'ada@example.com' }).success).toBe(false);
+    expect(inviteSchema.safeParse({ email: 'ada@example.com', role: 'customer' }).success).toBe(false);
+    expect(inviteSchema.safeParse({ email: 'ada@example.com', role: 'employee' }).success).toBe(true);
+    expect(inviteSchema.safeParse({ email: 'ada@example.com', role: 'manager', organizationId: '11111111-1111-1111-1111-111111111111' }).success).toBe(true);
+    expect(inviteSchema.safeParse({ email: 'ada@example.com', role: 'organization_admin' }).success).toBe(true);
   });
 });

@@ -131,6 +131,56 @@ a:hover {
   text-decoration: none;
 }
 
+.nav-dropdown {
+  position: relative;
+}
+
+.nav-dropdown-toggle {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--navy);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nav-dropdown-toggle:hover,
+.nav-dropdown-toggle:focus-visible {
+  color: var(--blue);
+}
+
+.nav-dropdown-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  min-width: 180px;
+  margin: 8px 0 0;
+  padding: 8px 0;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(5, 28, 69, 0.12);
+  z-index: 20;
+}
+
+.nav-dropdown-menu a {
+  display: block;
+  padding: 10px 16px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--navy);
+  text-decoration: none;
+}
+
+.nav-dropdown-menu a:hover,
+.nav-dropdown-menu a:focus-visible {
+  background: var(--paper);
+  color: var(--blue);
+  text-decoration: none;
+}
+
 .hero {
   background: radial-gradient(120% 90% at 50% 0%, #1e7cd6 0%, #0b4ea8 42%, #051c45 100%);
   color: white;
@@ -283,10 +333,52 @@ a:hover {
   line-height: 1.55;
 }
 
+.home-simulation {
+  margin-bottom: 56px;
+}
+
+.home-simulation h2 {
+  font-size: clamp(28px, 3vw, 36px);
+}
+
+.home-simulation p {
+  margin: 0 0 18px;
+}
+
 .form {
   max-width: 600px;
   display: grid;
   gap: 16px;
+}
+
+.form.simulation {
+  max-width: min(960px, 100%);
+}
+
+.form.simulation textarea {
+  min-height: 220px;
+  width: 100%;
+}
+
+.simulation-answer {
+  max-width: min(960px, 100%);
+  margin: 0 0 28px;
+}
+
+.simulation-answer h2 {
+  margin: 0 0 12px;
+}
+
+.simulation-answer-body {
+  min-height: min(70vh, 640px);
+  max-height: none;
+  overflow: visible;
+  white-space: pre-wrap;
+  border: 1px solid #9fb4c7;
+  border-radius: 8px;
+  padding: 20px;
+  background: white;
+  line-height: 1.6;
 }
 
 .form label {
@@ -310,6 +402,34 @@ a:hover {
   resize: vertical;
 }
 
+.form fieldset {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 16px;
+  display: grid;
+  gap: 10px;
+}
+
+.form legend {
+  font-weight: 600;
+  padding: 0 6px;
+}
+
+.form .choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.form .hp {
+  position: absolute;
+  left: -9999px;
+  height: 0;
+  width: 0;
+  overflow: hidden;
+}
+
 .filters {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -320,6 +440,54 @@ a:hover {
 
 .form button {
   justify-self: start;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  margin: 0 0 24px;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: white;
+}
+
+.data-table th,
+.data-table td {
+  padding: 0.75rem;
+  border-bottom: 1px solid #eee;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.data-table thead tr {
+  border-bottom: 2px solid #ddd;
+}
+
+.data-table tr.is-selected {
+  background: #eef6fb;
+}
+
+.data-table input,
+.data-table select {
+  width: 100%;
+  min-width: 120px;
+  border: 1px solid #9fb4c7;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  background: white;
+}
+
+.table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.table-actions .btn {
+  width: auto;
 }
 
 footer {
