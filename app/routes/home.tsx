@@ -25,17 +25,27 @@ export default function Home() {
             workflows, and support them long after launch.
           </p>
           <div className="hero-actions">
-            <Link className="btn" to="/contact">
-              Start a conversation
+            <Link className="btn" to="/ai-simulation">
+              Try AI Simulation
             </Link>
-            <Link className="btn secondary" to="/services">
-              Explore services
+            <Link className="btn secondary" to="/contact">
+              Start a conversation
             </Link>
           </div>
         </div>
       </section>
       <section className="page">
         <div className="container">
+          <article className="card home-simulation">
+            <span className="eyebrow">AI Simulation</span>
+            <h2>Discover how AI can improve your business</h2>
+            <p>
+              Use the AI Simulation to describe your business, goals, and challenges. A discovery agent asks
+              clarifying questions and shows how Nu-Portals can help with AI agents, workflow automation, and
+              custom software.
+            </p>
+            <p><Link className="btn" to="/ai-simulation">Open AI Simulation</Link></p>
+          </article>
           <h2>Full-lifecycle AI Agent services</h2>
           <p>Deployment is a milestone. Support is a commitment.</p>
           <div className="cards cards-home">

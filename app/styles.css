@@ -295,15 +295,60 @@ a:hover {
   font-weight: 600;
 }
 
-.form input {
+.form input,
+.form select,
+.form textarea {
   border: 1px solid #9fb4c7;
   border-radius: 8px;
   padding: 12px;
   background: white;
+  font: inherit;
+}
+
+.form textarea {
+  min-height: 88px;
+}
+
+.form .choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.form fieldset {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
 }
 
 .form button {
   justify-self: start;
+}
+
+.hp {
+  position: absolute;
+  left: -9999px;
+  height: 0;
+  width: 0;
+  overflow: hidden;
+}
+
+.simulation-thread {
+  display: grid;
+  gap: 12px;
+  padding-left: 20px;
+}
+
+.simulation-progress,
+.simulation-answer {
+  margin: 0 0 24px;
+}
+
+.simulation-answer-body {
+  white-space: pre-wrap;
 }
 
 footer {

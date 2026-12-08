@@ -72,7 +72,7 @@ export default function Root() {
 }
 
 export function ErrorBoundary() {
-  const error = useRouteError();
+  const error = useRouteError() as { message?: string; stack?: string };
   console.error("SERVER ERROR:", error?.message || error, error?.stack);
   return (
     <div>

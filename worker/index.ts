@@ -12,7 +12,7 @@ export default {
     const path = url.pathname;
 
     if (path.startsWith("/api/")) {
-      return api.fetch(request, env, ctx);
+      return api.fetch(request, env, ctx as never);
     }
 
     const context = new RouterContextProvider();
@@ -26,8 +26,9 @@ export default {
       }
       return response;
     } catch (error) {
-      console.error("WORKER ERROR:", error?.message || String(error), error?.stack);
+      const err = error as { message?: string; stack?: string };
+      console.error("WORKER ERROR:", err?.message || String(error), err?.stack);
       throw error;
     }
   },
-} satisfies ExportedHandler<Env>;
+};

@@ -1,6 +1,7 @@
 import { Link } from 'react-router';
 import type { ReactNode } from 'react';
 import { HeaderAuth } from './HeaderAuth';
+import { AdminMenu } from './AdminMenu';
 
 export function Shell({ children }: { children: ReactNode }) {
   return (
@@ -24,8 +25,10 @@ export function Shell({ children }: { children: ReactNode }) {
             <Link to="/">Home</Link>
             <Link to="/about">About</Link>
             <Link to="/services">Services</Link>
+            <Link to="/ai-simulation">AI Simulation</Link>
             <Link to="/contact">Contact</Link>
             <Link to="/communication-preferences">Preferences</Link>
+            <AdminMenu />
           </div>
         </nav>
       </header>
@@ -35,6 +38,7 @@ export function Shell({ children }: { children: ReactNode }) {
           <b>Nu-Portals</b>
           <p>AI solutions from ideation through ongoing support.</p>
           <div className="navlinks">
+            <Link to="/ai-simulation">AI Simulation</Link>
             <a href="/policies/sms-terms.html">SMS Terms</a>
             <a href="/policies/sms-consent.html">SMS Consent</a>
             <a href="/policies/sms-privacy.html">SMS Privacy</a>
