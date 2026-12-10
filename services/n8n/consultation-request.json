@@ -1,0 +1,24 @@
+{
+  "name": "Nu-Portals consultation request",
+  "nodes": [
+    {
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "parameters": { "httpMethod": "POST", "path": "nu-portals-consultation", "responseMode": "lastNode" }
+    },
+    {
+      "name": "Deduplicate",
+      "type": "n8n-nodes-base.set",
+      "parameters": {
+        "values": {
+          "string": [
+            { "name": "idempotencyKey", "value": "={{$headers['x-nu-portals-idempotency-key']}}" },
+            { "name": "sessionId", "value": "={{$json.sessionId}}" },
+            { "name": "contactPreference", "value": "={{$json.contactPreference}}" }
+          ]
+        }
+      }
+    }
+  ],
+  "notes": "Use a separate n8n environment and credentials from demo. Verify HMAC headers before any notify step. Deduplicate on idempotency key."
+}

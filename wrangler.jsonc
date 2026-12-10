@@ -11,18 +11,23 @@
     }
   ],
   "vars": {
-  "APP_ENV": "production",
-  "APP_ORIGIN": "https://nu-portals.com",
-  "VITE_CLERK_PUBLISHABLE_KEY": "pk_live_Y2xlcmsubnUtcG9ydGFscy5jb20k"
-},
+    "APP_ENV": "production",
+    "APP_ORIGIN": "https://nu-portals.com",
+    "VITE_CLERK_PUBLISHABLE_KEY": "pk_live_Y2xlcmsubnUtcG9ydGFscy5jb20k",
+    "AI_DISCOVERY_ENABLED": "false"
+  },
   "observability": { "enabled": true },
   "env": {
     "staging": {
       "name": "nu-portals-staging",
+      "workers_dev": true,
+      "routes": [],
       "vars": {
         "APP_ENV": "staging",
         "CLERK_PUBLISHABLE_KEY": "pk_live_Y2xlcmsubnUtcG9ydGFscy5jb20k",
-        "APP_ORIGIN": "https://staging.nu-portals.com"
+        "VITE_CLERK_PUBLISHABLE_KEY": "pk_live_Y2xlcmsubnUtcG9ydGFscy5jb20k",
+        "APP_ORIGIN": "https://nu-portals-staging.putdock.workers.dev",
+        "AI_DISCOVERY_ENABLED": "false"
       }
     }
   }

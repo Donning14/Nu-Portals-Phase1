@@ -1,12 +1,11 @@
-import type { Route } from "./+types/profile";
 import { requireRole } from "../../shared/auth";
 
-export async function loader({ request, context }: Route.LoaderArgs) {
+export async function loader({ request, context }: { request: Request; context: Parameters<typeof requireRole>[1] }) {
   const { role, userId } = await requireRole(request, context);
   return { role, userId };
 }
 
-export default function Profile({ loaderData }: Route.ComponentProps) {
+export default function Profile({ loaderData }: { loaderData: { role: string; userId: string | null } }) {
   const { role, userId } = loaderData;
 
   return (

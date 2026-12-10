@@ -1,0 +1,37 @@
+{
+  "name": "Nu-Portals synthetic inquiry demo",
+  "nodes": [
+    {
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "parameters": { "httpMethod": "POST", "path": "nu-portals-demo", "responseMode": "lastNode" }
+    },
+    {
+      "name": "Reject real send",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "boolean": [{ "value1": "={{$json.synthetic === true && $json.realSend === false}}", "value2": true }]
+        }
+      }
+    },
+    {
+      "name": "Mock CRM and replies",
+      "type": "n8n-nodes-base.set",
+      "parameters": {
+        "values": {
+          "boolean": [
+            { "name": "synthetic", "value": true },
+            { "name": "externalContact", "value": false },
+            { "name": "realSend", "value": false }
+          ],
+          "string": [
+            { "name": "classifiedAs", "value": "customer_inquiry" },
+            { "name": "crm.action", "value": "mock_record" }
+          ]
+        }
+      }
+    }
+  ],
+  "notes": "Demo only. Do not add Gmail, SMTP, or CRM credentials. No actual email."
+}
