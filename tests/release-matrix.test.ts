@@ -8,9 +8,10 @@ const kitReportPath = '../nu-portals-kit/IMPLEMENTATION-PROGRESS.md';
 const hasKit = existsSync(kitMatrixPath) && existsSync(kitReportPath);
 
 describe('Phase 10 release matrix coverage', () => {
-  it('keeps the discovery feature flag off in Worker vars', () => {
+  it('enables discovery in production vars and keeps staging off', () => {
     expect(flags).toContain('isAiDiscoveryEnabled');
-    expect(wrangler).toMatch(/"AI_DISCOVERY_ENABLED":\s*"false"/);
+    expect(wrangler).toMatch(/"APP_ENV": "production"[\s\S]*"AI_DISCOVERY_ENABLED": "true"/);
+    expect(wrangler).toMatch(/"APP_ENV": "staging"[\s\S]*"AI_DISCOVERY_ENABLED": "false"/);
     expect(wrangler).toContain('nu-portals-staging');
     expect(wrangler).toContain('"routes": []');
     expect(wrangler).toContain('custom_domain');

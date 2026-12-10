@@ -14,7 +14,7 @@
     "APP_ENV": "production",
     "APP_ORIGIN": "https://nu-portals.com",
     "VITE_CLERK_PUBLISHABLE_KEY": "pk_live_Y2xlcmsubnUtcG9ydGFscy5jb20k",
-    "AI_DISCOVERY_ENABLED": "false"
+    "AI_DISCOVERY_ENABLED": "true"
   },
   "observability": { "enabled": true },
   "env": {
