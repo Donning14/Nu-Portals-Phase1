@@ -55,6 +55,11 @@ export function createDiscoveryAgentApp(options: {
   }
 
   app.use('*', async (c, next) => {
+    const path = new URL(c.req.url).pathname;
+    if (path === '/health' || path === '/ready') {
+      await next();
+      return;
+    }
     if (c.req.header('origin')) {
       return fail(c.req.header('x-request-id') || crypto.randomUUID(), 403, 'BROWSER_FORBIDDEN', 'Browser access to the discovery agent is not allowed');
     }

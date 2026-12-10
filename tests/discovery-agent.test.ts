@@ -81,6 +81,8 @@ describe('discovery-agent local contracts', () => {
     expect(response.status).toBe(200);
     expect(body.service).toBe('discovery-agent');
     expect(JSON.stringify(body)).not.toMatch(/sk_live|OPENAI|password|assertion/i);
+    const fromRailway = await app.request('/health', { headers: { Origin: 'https://healthcheck.railway.app' } });
+    expect(fromRailway.status).toBe(200);
   });
 
   it('rejects browser Origin and missing assertions', async () => {

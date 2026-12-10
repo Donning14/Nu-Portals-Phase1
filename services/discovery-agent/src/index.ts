@@ -19,7 +19,7 @@ createServer(async (req, res) => {
   const response = await app.fetch(request);
   res.writeHead(response.status, Object.fromEntries(response.headers.entries()));
   res.end(Buffer.from(await response.arrayBuffer()));
-}).listen(port, () => {
+}).listen(port, '0.0.0.0', () => {
   console.log(JSON.stringify({ service: 'discovery-agent', event: 'listen', port }));
 });
 
